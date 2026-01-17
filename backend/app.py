@@ -192,13 +192,14 @@ def get_mem(session_id: str):
         #     token_limit=128
         # )
         SESSION_MEMORY[session_id] = ChatMemoryBuffer.from_defaults(
-            token_limit=128
+            token_limit=512
         )
     return SESSION_MEMORY[session_id]
 
 def result_content(results):
     matches = results['matches']
     response_texts = []
+    scores = []
     url = set()
     for match in matches:
         node_content = json.loads(match['metadata']['_node_content'])
@@ -207,8 +208,9 @@ def result_content(results):
         if match_url not in url:
             url.add(match_url)
         response_texts.append(match_text)
+        scores.append(match['score'])
     response = "\n".join(response_texts)
-    return response, url
+    return response, url, scores
         
 def get_embed(text):
     return embedding_model._embed(text)
@@ -257,8 +259,35 @@ def chat():
         if mode == "normal":
             try:
                 results = pc_index.query(vector=emb_query, top_k=3, include_metadata=True, namespace='__default__')
-                res, url = result_content(results)
+                res, url, scores = result_content(results)
+                max_score = max(scores)
+                
+                if max_score < 0.6:
+                    response = client.search(
+                        query=query,
+                        include_answer="advanced",
+                        topic="news",
+                        max_results=3,
+                        search_depth="advanced",
+                        country="vietnam"
+                    )
+                
+                    res = response["answer"]
 
+                    react_response = fast_chat.chat(res + "\nQuestion: " + query)
+                    output = react_response.response.split("user:")[0].strip()
+                    clean_output = clean_text(output)
+                    
+                    urls = [r["url"] for r in response["results"]]
+                    
+                    return jsonify({
+                        "query": query,
+                        "session_id": session_id,
+                        "response": clean_output,
+                        "references": urls,
+                        "status": "success"
+                    })
+                    
                 react_response = chat_engine.chat(res + "\nQuestion: " + query)
                 output = react_response.response.split("user:")[0].strip()
                 clean_output = clean_text(output)
@@ -320,6 +349,7 @@ def chat():
                 model="command-r-plus-08-2024",  
                 message=query,
             )
+            
             cohere_response = response.text
             response = {
                 "query": query,
